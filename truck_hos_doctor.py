@@ -202,7 +202,7 @@ def _number(row, column, row_no, driver_id, driver_name, log_date, findings):
     return value
 
 
-def parse_csv(path):
+def parse_csv(path, drivers=None):
     """Parse an ELD export CSV.
 
     Returns (days, findings, rows) where days is a list of DayRecord, findings
@@ -218,10 +218,12 @@ def parse_csv(path):
         headers = {name.strip().lower() for name in reader.fieldnames
                    if name is not None}
         for raw_row in reader:
-            rows += 1
             row_no = reader.line_num
             row = _clean_row(raw_row)
             driver_id = (row.get("driver_id") or "").strip()
+            if drivers is not None and driver_id not in drivers:
+                continue
+            rows += 1
             driver_name = (row.get("driver_name") or "").strip()
             if not driver_id:
                 findings.append(Finding(
@@ -735,6 +737,8 @@ def build_parser():
                         help="with --check, also exit 1 on warnings")
     parser.add_argument("--out", default=None,
                         help="write the report to a file")
+    parser.add_argument("--drivers", metavar="ID[,ID...]",
+                        help="audit only the listed driver IDs")
     parser.add_argument("--cycle", type=int, choices=(60, 70), default=70,
                         help="cycle limit in hours when a row has no "
                              "cycle_limit, 60 or 70 (default: 70)")
@@ -755,8 +759,14 @@ def main(argv=None):
             print("error: --as-of %r is not a readable date"
                   % args.as_of, file=sys.stderr)
             return 2
+    drivers = None
+    if args.drivers is not None:
+        drivers = {item.strip() for item in args.drivers.split(",")}
+        if "" in drivers:
+            print("error: --drivers requires nonempty driver IDs", file=sys.stderr)
+            return 2
     try:
-        days, findings, rows = parse_csv(args.csv_file)
+        days, findings, rows = parse_csv(args.csv_file, drivers)
     except (OSError, ValueError) as exc:
         print("error: %s" % exc, file=sys.stderr)
         return 2
