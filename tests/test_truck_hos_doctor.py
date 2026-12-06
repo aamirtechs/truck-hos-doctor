@@ -505,6 +505,18 @@ class TestSummaryAndOutput(unittest.TestCase):
 
 
 class TestExamples(unittest.TestCase):
+    def test_driver_filter(self):
+        path = os.path.join(EXAMPLES, "sample.csv")
+        output = io.StringIO()
+        with redirect_stdout(output):
+            self.assertEqual(hos.main([path, "--as-of", "2026-12-04", "--json",
+                                       "--drivers", "D001"]), 0)
+        report = json.loads(output.getvalue())
+        self.assertEqual(report["drivers"], 1)
+        self.assertEqual(report["days"], 5)
+        self.assertEqual(report["errors"], 5)
+        self.assertEqual([d["driver_id"] for d in report["per_driver"]], ["D001"])
+
     def test_sample_counts(self):
         path = os.path.join(EXAMPLES, "sample.csv")
         days, findings, rows = hos.parse_csv(path)

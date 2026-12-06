@@ -102,6 +102,7 @@ cycle total exactly at the limit passes.
 python3 truck_hos_doctor.py logs.csv
 python3 truck_hos_doctor.py logs.csv --json --check
 python3 truck_hos_doctor.py logs.csv --as-of 2026-12-04
+python3 truck_hos_doctor.py logs.csv --drivers D001,D002
 python3 truck_hos_doctor.py logs.csv --cycle 60
 python3 truck_hos_doctor.py logs.csv --break-minutes 30 --out report.txt
 ```
