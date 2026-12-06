@@ -558,6 +558,19 @@ class TestExamples(unittest.TestCase):
                           summary["days"], summary["errors"],
                           summary["warnings"]), (8, 2, 6, 0, 8))
 
+    def test_over_limit_minutes_by_rule_table(self):
+        path = os.path.join(EXAMPLES, "sample.csv")
+        days, findings, rows = hos.parse_csv(path)
+        findings = list(findings)
+        findings.extend(hos.audit(days, AS_OF))
+        summary = hos.summarize(days, findings, rows)
+        text = hos.render_text(days, findings, summary)
+        self.assertIn("Over-limit minutes by rule:", text)
+        self.assertIn("395.3(a)(3)(i)  90", text)
+        self.assertIn("395.3(a)(2)  30", text)
+        self.assertIn("395.3(a)(3)(ii)  60", text)
+        self.assertIn("395.3(b)  180", text)
+
 
 if __name__ == "__main__":
     unittest.main()

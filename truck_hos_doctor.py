@@ -696,6 +696,15 @@ def render_text(days, findings, summary):
         lines.append("Violations by rule:")
         for rule, count in summary["violations_by_rule"].items():
             lines.append("  %s  %d" % (rule, count))
+    over_by_rule = {}
+    for item in findings:
+        if item.over_minutes is not None and item.over_minutes > 0:
+            over_by_rule[item.rule] = over_by_rule.get(item.rule, 0) + item.over_minutes
+    if over_by_rule:
+        lines.append("")
+        lines.append("Over-limit minutes by rule:")
+        for rule, minutes in over_by_rule.items():
+            lines.append("  %s  %d" % (rule, minutes))
     lines.append("")
     lines.append("Repeat offenders:")
     lines.append("%-8s %-18s %6s %8s %10s %12s"
