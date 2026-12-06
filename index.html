@@ -1,0 +1,991 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Truck HOS Doctor - AamirTechs</title>
+<style>
+:root{--navy:#0b1f3a;--gold:#d4a72c;--bg:#f6f8fb;--ink:#1c2733;--muted:#5b6b7c;--line:#d9e1ea}
+*{box-sizing:border-box}
+body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;background:var(--bg);color:var(--ink)}
+header{background:var(--navy);color:#fff;padding:28px 20px;border-bottom:4px solid var(--gold)}
+header .wrap{max-width:880px;margin:0 auto}
+header h1{margin:0 0 6px;font-size:1.6rem}
+header p{margin:0;color:#c8d4e4}
+main{max-width:880px;margin:24px auto;padding:0 20px}
+.card{background:#fff;border:1px solid var(--line);border-radius:12px;padding:20px;box-shadow:0 1px 3px rgba(11,31,58,.08)}
+label{display:block;font-weight:600;margin:14px 0 6px}
+.card>label:first-child{margin-top:0}
+textarea{width:100%;min-height:180px;padding:10px;border:1px solid var(--line);border-radius:8px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.85rem}
+input[type=text],input[type=number],select{padding:8px 10px;border:1px solid var(--line);border-radius:8px;font-size:.95rem;width:100%}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-top:4px}
+.grid label{margin:0 0 6px}
+.row{display:flex;flex-wrap:wrap;gap:10px;margin-top:16px;align-items:center}
+button{background:var(--navy);color:#fff;border:0;border-radius:8px;padding:10px 18px;font-size:.95rem;cursor:pointer}
+button.alt{background:#fff;color:var(--navy);border:1px solid var(--navy)}
+button.gold{background:var(--gold);color:#0b1f3a;font-weight:600}
+pre{background:#0b1f3a;color:#eef3f9;border-radius:8px;padding:16px;overflow-x:auto;white-space:pre-wrap;word-break:break-word;min-height:60px;font-size:.85rem}
+footer{max-width:880px;margin:0 auto 32px;padding:0 20px;color:var(--muted);font-size:.9rem}
+footer a{color:var(--navy)}
+.hint{color:var(--muted);font-size:.85rem;margin-top:6px;font-weight:400}
+.check{display:flex;align-items:center;gap:8px;font-weight:600}
+.check input{width:auto}
+</style>
+</head>
+<body>
+<header><div class="wrap"><h1>Truck HOS Doctor</h1><p>Audit an ELD duty-status CSV export against the FMCSA hours of service rules in 49 CFR Part 395.</p></div></header>
+<main><div class="card">
+<label for="file">Input CSV file</label>
+<input type="file" id="file" accept=".csv,text/csv">
+<label for="input">Or paste the ELD duty-status CSV</label>
+<textarea id="input" spellcheck="false" placeholder="Paste an ELD duty-status CSV here, or load the sample."></textarea>
+<label>Options</label>
+<div class="grid">
+<div><label for="opt-cycle">Cycle limit <span class="hint">(--cycle)</span></label><select id="opt-cycle"><option value="70" selected>70 hours / 8 days</option><option value="60">60 hours / 7 days</option></select></div>
+<div><label for="opt-break">Break minutes <span class="hint">(--break-minutes)</span></label><input type="number" id="opt-break" step="any" value="30"></div>
+<div><label for="opt-asof">As of date <span class="hint">(--as-of, blank means today)</span></label><input type="text" id="opt-asof" placeholder="2026-12-04"></div>
+<div><label for="opt-json">Output format <span class="hint">(--json)</span></label><span class="check"><input type="checkbox" id="opt-json"> JSON output</span></div>
+</div>
+<div class="row"><button class="gold" id="run" type="button">Run check</button><button class="alt" id="sample" type="button">Load sample</button><button class="alt" id="download" type="button">Download report</button></div>
+<label for="out">Report</label>
+<pre id="out">Your report will appear here.</pre>
+<label for="out-json">JSON view</label>
+<pre id="out-json">The JSON report will appear here.</pre>
+</div></main>
+<footer>
+<p>Built by AamirTechs. <a href="https://aamirtechs.github.io/">All tools</a> | <a href="https://github.com/aamirtechs/truck-hos-doctor">Source</a></p>
+<p>Privacy: this tool runs 100% in your browser, nothing is uploaded.</p>
+</footer>
+<script id="core">
+// Pure logic port of truck_hos_doctor.py. No DOM access in this block.
+var VALID_STATUSES = ["off_duty", "sleeper", "driving", "on_duty_not_driving"];
+var DRIVING = "driving";
+var ON_DUTY = "on_duty_not_driving";
+var DRIVE_LIMIT_HOURS = 11.0;
+var WINDOW_HOURS = 14.0;
+var BREAK_AFTER_HOURS = 8.0;
+var NEAR_DRIVE_HOURS = 10.5;
+var NEAR_WINDOW_HOURS = 13.0;
+var NEAR_CYCLE_HOURS = 5.0;
+var LATE_BREAK_MINUTES = 450.0;
+var RULE_11H = "395.3(a)(3)(i)";
+var RULE_14H = "395.3(a)(2)";
+var RULE_BREAK = "395.3(a)(3)(ii)";
+var RULE_CYCLE = "395.3(b)";
+var RULE_LOG = "395.8(k)(2)";
+var RULE_CERT = "395.30";
+var RULE_RECORD = "395.8(a)";
+var YES_VALUES = ["yes", "true", "1", "y"];
+var NO_VALUES = ["no", "false", "0", "n"];
+function pad2(n) { return (n < 10 ? "0" : "") + n; }
+function pyRepr(v) {
+  if (v === null || v === undefined) return "None";
+  var s = String(v);
+  var useDouble = s.indexOf("'") >= 0 && s.indexOf('"') < 0;
+  var out = "", i, ch, code;
+  for (i = 0; i < s.length; i++) {
+    ch = s[i]; code = s.charCodeAt(i);
+    if (ch === "\\") out += "\\\\";
+    else if (ch === "\n") out += "\\n";
+    else if (ch === "\r") out += "\\r";
+    else if (ch === "\t") out += "\\t";
+    else if (useDouble && ch === '"') out += '\\"';
+    else if (!useDouble && ch === "'") out += "\\'";
+    else if (code < 32 || code === 127) out += "\\x" + (code < 16 ? "0" : "") + code.toString(16);
+    else out += ch;
+  }
+  return useDouble ? '"' + out + '"' : "'" + out + "'";
+}
+function pyFloat(text) {
+  // Mirrors Python float(str): returns a number, or null when it raises.
+  var t = String(text).trim();
+  if (/^[+-]?inf(inity)?$/i.test(t)) return t.charAt(0) === "-" ? -Infinity : Infinity;
+  if (/^[+-]?nan$/i.test(t)) return NaN;
+  if (!/^[+-]?(\d(_?\d)*(\.(\d(_?\d)*)?)?|\.\d(_?\d)*)([eE][+-]?\d(_?\d)*)?$/.test(t)) return null;
+  return parseFloat(t.replace(/_/g, ""));
+}
+function pyIntStrict(text) {
+  // Mirrors Python int(str) for base 10: returns an integer or null.
+  var t = String(text).trim();
+  if (!/^[+-]?\d(_?\d)*$/.test(t)) return null;
+  return parseInt(t.replace(/_/g, ""), 10);
+}
+function pyRoundInt(x) {
+  // Python round() on a float: round half to even.
+  if (typeof x !== "number" || isNaN(x)) return NaN;
+  var f = Math.floor(x), diff = x - f;
+  if (diff > 0.5) return f + 1;
+  if (diff < 0.5) return f;
+  return (f % 2 === 0) ? f : f + 1;
+}
+function pyFixed(v, d) {
+  // Mirrors Python "%.<d>f" formatting: round half to even on the binary value.
+  if (typeof v !== "number") v = Number(v);
+  if (isNaN(v)) return "nan";
+  if (!isFinite(v)) return v > 0 ? "inf" : "-inf";
+  var neg = v < 0 || (v === 0 && 1 / v < 0);
+  var a = Math.abs(v);
+  var s = a.toFixed(20);
+  if (s.indexOf("e") >= 0 || s.indexOf("E") >= 0) return (neg ? "-" : "") + a.toFixed(d);
+  var parts = s.split("."), intPart = parts[0], frac = parts[1] || "";
+  var keep = frac.slice(0, d);
+  while (keep.length < d) keep += "0";
+  var rest = frac.slice(d), roundUp = false, i;
+  if (rest.length) {
+    if (rest.charAt(0) > "5") roundUp = true;
+    else if (rest.charAt(0) === "5") {
+      if (/[1-9]/.test(rest.slice(1))) roundUp = true;
+      else {
+        var lastDigit = d > 0 ? keep.charCodeAt(d - 1) - 48 : intPart.charCodeAt(intPart.length - 1) - 48;
+        if (lastDigit % 2 === 1) roundUp = true;
+      }
+    }
+  }
+  if (roundUp) {
+    var digits = (intPart + keep).split(""), carry = 1, n;
+    for (i = digits.length - 1; i >= 0 && carry; i--) {
+      n = digits[i].charCodeAt(0) - 48 + carry;
+      if (n === 10) { digits[i] = "0"; carry = 1; } else { digits[i] = String(n); carry = 0; }
+    }
+    if (carry) digits.unshift("1");
+    var combined = digits.join("");
+    if (d > 0) { intPart = combined.slice(0, combined.length - d); keep = combined.slice(combined.length - d); }
+    else intPart = combined;
+  }
+  return (neg ? "-" : "") + intPart + (d > 0 ? "." + keep : "");
+}
+function fmt2(v) { return pyFixed(v, 2); }
+function fmt0(v) { return pyFixed(v, 0); }
+function overMinutes(hoursOver) { return pyRoundInt(hoursOver * 60.0); }
+function isLeap(y) { return (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0; }
+function daysInMonth(y, m) {
+  return [31, isLeap(y) ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][m - 1];
+}
+function validYmd(y, m, d) {
+  return m >= 1 && m <= 12 && d >= 1 && d <= daysInMonth(y, m);
+}
+function daysFromCivil(y, m, d) {
+  var yy = m <= 2 ? y - 1 : y;
+  var era = Math.floor(yy / 400);
+  var yoe = yy - era * 400;
+  var doy = Math.floor((153 * (m > 2 ? m - 3 : m + 9) + 2) / 5) + d - 1;
+  var doe = yoe * 365 + Math.floor(yoe / 4) - Math.floor(yoe / 100) + doy;
+  return era * 146097 + doe - 719468;
+}
+function civilFromDays(z) {
+  var zz = z + 719468;
+  var era = Math.floor(zz / 146097);
+  var doe = zz - era * 146097;
+  var yoe = Math.floor((doe - Math.floor(doe / 1460) + Math.floor(doe / 36524) - Math.floor(doe / 146096)) / 365);
+  var y = yoe + era * 400;
+  var doy = doe - (365 * yoe + Math.floor(yoe / 4) - Math.floor(yoe / 100));
+  var mp = Math.floor((5 * doy + 2) / 153);
+  var d = doy - Math.floor((153 * mp + 2) / 5) + 1;
+  var m = mp < 10 ? mp + 3 : mp - 9;
+  return [m <= 2 ? y + 1 : y, m, d];
+}
+function isoDate(serial) {
+  var p = civilFromDays(serial);
+  var ys = String(p[0]);
+  while (ys.length < 4) ys = "0" + ys;
+  return ys + "-" + pad2(p[1]) + "-" + pad2(p[2]);
+}
+function fmtTime(sec) {
+  var tod = ((sec % 86400) + 86400) % 86400;
+  var hh = Math.floor(tod / 3600);
+  var mm = Math.floor((tod % 3600) / 60);
+  return pad2(hh) + ":" + pad2(mm);
+}
+function validTime(h, mi, s) {
+  return h >= 0 && h <= 23 && mi >= 0 && mi <= 59 && s >= 0 && s <= 59;
+}
+function parseDateValue(text) {
+  // Mirrors parse_date_value: returns a day serial or null.
+  if (text === null || text === undefined) return null;
+  var t = String(text).trim(), m, y, mo, d;
+  if (!t) return null;
+  if ((m = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(t))) {
+    y = +m[1]; mo = +m[2]; d = +m[3];
+    return validYmd(y, mo, d) ? daysFromCivil(y, mo, d) : null;
+  }
+  if ((m = /^(\d{4})\/(\d{1,2})\/(\d{1,2})$/.exec(t))) {
+    y = +m[1]; mo = +m[2]; d = +m[3];
+    return validYmd(y, mo, d) ? daysFromCivil(y, mo, d) : null;
+  }
+  if ((m = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(t))) {
+    mo = +m[1]; d = +m[2]; y = +m[3];
+    return validYmd(y, mo, d) ? daysFromCivil(y, mo, d) : null;
+  }
+  // datetime.fromisoformat fallback, keeping the written date.
+  if ((m = /^(\d{4})(\d{2})(\d{2})$/.exec(t))) {
+    y = +m[1]; mo = +m[2]; d = +m[3];
+    return validYmd(y, mo, d) ? daysFromCivil(y, mo, d) : null;
+  }
+  if ((m = /^(\d{4})-(\d{2})-(\d{2})([\s\S])(\d{2}):(\d{2})(?::(\d{2})(\.\d+)?)?(Z|[+-]\d{2}(?::?\d{2}){0,2})?$/.exec(t))) {
+    y = +m[1]; mo = +m[2]; d = +m[3];
+    if (!validYmd(y, mo, d)) return null;
+    if (!validTime(+m[5], +m[6], m[7] === undefined ? 0 : +m[7])) return null;
+    return daysFromCivil(y, mo, d);
+  }
+  if ((m = /^(\d{4})-W(\d{2})-(\d)$/.exec(t))) {
+    y = +m[1];
+    var week = +m[2], wday = +m[3];
+    if (week < 1 || week > 53 || wday < 1 || wday > 7) return null;
+    var jan4 = daysFromCivil(y, 1, 4);
+    var dow = ((jan4 + 4) % 7 + 7) % 7; // 0 is Sunday
+    var mondayIndex = (dow + 6) % 7;
+    return jan4 - mondayIndex + (week - 1) * 7 + (wday - 1);
+  }
+  return null;
+}
+function parseDateTimeValue(text, baseSerial) {
+  // Mirrors parse_datetime_value: returns seconds since the epoch day, or null.
+  if (text === null || text === undefined) return null;
+  var t = String(text).trim(), m, y, mo, d, hh, mi, ss, frac;
+  if (!t) return null;
+  // datetime.fromisoformat first, timezone dropped without conversion.
+  if ((m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(t))) {
+    y = +m[1]; mo = +m[2]; d = +m[3];
+    if (validYmd(y, mo, d)) return daysFromCivil(y, mo, d) * 86400;
+    return null;
+  }
+  if ((m = /^(\d{4})(\d{2})(\d{2})$/.exec(t))) {
+    y = +m[1]; mo = +m[2]; d = +m[3];
+    if (validYmd(y, mo, d)) return daysFromCivil(y, mo, d) * 86400;
+    return null;
+  }
+  if ((m = /^(\d{4})-(\d{2})-(\d{2})([\s\S])(\d{2}):(\d{2})(?::(\d{2})(\.\d+)?)?(Z|[+-]\d{2}(?::?\d{2}){0,2})?$/.exec(t))) {
+    y = +m[1]; mo = +m[2]; d = +m[3]; hh = +m[5]; mi = +m[6];
+    ss = m[7] === undefined ? 0 : +m[7]; frac = m[8] === undefined ? 0 : parseFloat(m[8]);
+    if (validYmd(y, mo, d) && validTime(hh, mi, ss)) {
+      return daysFromCivil(y, mo, d) * 86400 + hh * 3600 + mi * 60 + ss + frac;
+    }
+    return null;
+  }
+  if ((m = /^(\d{4})(\d{2})(\d{2})[T ](\d{2})(\d{2})(\d{2})?$/.exec(t))) {
+    y = +m[1]; mo = +m[2]; d = +m[3]; hh = +m[4]; mi = +m[5];
+    ss = m[6] === undefined ? 0 : +m[6];
+    if (validYmd(y, mo, d) && validTime(hh, mi, ss)) {
+      return daysFromCivil(y, mo, d) * 86400 + hh * 3600 + mi * 60 + ss;
+    }
+    return null;
+  }
+  // strptime formats.
+  if ((m = /^(\d{4})-(\d{1,2})-(\d{1,2}) (\d{1,2}):(\d{1,2})(?::(\d{1,2}))?$/.exec(t))) {
+    y = +m[1]; mo = +m[2]; d = +m[3]; hh = +m[4]; mi = +m[5];
+    ss = m[6] === undefined ? 0 : +m[6];
+    if (validYmd(y, mo, d) && validTime(hh, mi, ss)) {
+      return daysFromCivil(y, mo, d) * 86400 + hh * 3600 + mi * 60 + ss;
+    }
+    return null;
+  }
+  if ((m = /^(\d{4})\/(\d{1,2})\/(\d{1,2}) (\d{1,2}):(\d{1,2})$/.exec(t))) {
+    y = +m[1]; mo = +m[2]; d = +m[3]; hh = +m[4]; mi = +m[5];
+    if (validYmd(y, mo, d) && validTime(hh, mi, 0)) {
+      return daysFromCivil(y, mo, d) * 86400 + hh * 3600 + mi * 60;
+    }
+    return null;
+  }
+  if ((m = /^(\d{1,2})\/(\d{1,2})\/(\d{4}) (\d{1,2}):(\d{1,2})$/.exec(t))) {
+    mo = +m[1]; d = +m[2]; y = +m[3]; hh = +m[4]; mi = +m[5];
+    if (validYmd(y, mo, d) && validTime(hh, mi, 0)) {
+      return daysFromCivil(y, mo, d) * 86400 + hh * 3600 + mi * 60;
+    }
+    return null;
+  }
+  // Bare times land on the log date.
+  if ((m = /^(\d{1,2}):(\d{1,2})(?::(\d{1,2}))?$/.exec(t))) {
+    hh = +m[1]; mi = +m[2]; ss = m[3] === undefined ? 0 : +m[3];
+    if (validTime(hh, mi, ss)) return baseSerial * 86400 + hh * 3600 + mi * 60 + ss;
+    return null;
+  }
+  return null;
+}
+function parseYesNo(text) {
+  if (text === null || text === undefined) return null;
+  var t = String(text).trim().toLowerCase();
+  if (!t) return null;
+  if (YES_VALUES.indexOf(t) >= 0) return true;
+  if (NO_VALUES.indexOf(t) >= 0) return false;
+  return null;
+}
+function parseCsvRecords(text) {
+  // Mirrors the Python csv reader: returns [{fields, line}] with blank
+  // lines skipped and line holding the physical line the record ends on.
+  var records = [];
+  var field = "", record = [], inQ = false, afterQ = false;
+  var fieldStarted = false, touched = false, line = 1, i, ch;
+  text = String(text).replace(/^\uFEFF/, "");
+  function pushRecord(endLine) {
+    if (touched) {
+      record.push(field);
+      records.push({ fields: record, line: endLine });
+    }
+    field = ""; record = []; afterQ = false; fieldStarted = false; touched = false;
+  }
+  for (i = 0; i < text.length; i++) {
+    ch = text[i];
+    if (inQ) {
+      if (ch === '"') {
+        if (text[i + 1] === '"') { field += '"'; i++; }
+        else { inQ = false; afterQ = true; }
+      } else {
+        field += ch;
+        if (ch === "\n") line++;
+        else if (ch === "\r" && text[i + 1] !== "\n") line++;
+      }
+      continue;
+    }
+    if (afterQ && ch !== "," && ch !== "\n" && ch !== "\r") {
+      field += ch; afterQ = false; touched = true; continue;
+    }
+    if (ch === '"' && !fieldStarted && field === "") {
+      inQ = true; fieldStarted = true; touched = true; continue;
+    }
+    if (ch === ",") {
+      record.push(field); field = ""; fieldStarted = false; afterQ = false;
+      touched = true; continue;
+    }
+    if (ch === "\n") { var ln1 = line; line++; pushRecord(ln1); continue; }
+    if (ch === "\r") {
+      if (text[i + 1] === "\n") i++;
+      var ln2 = line; line++; pushRecord(ln2); continue;
+    }
+    field += ch; fieldStarted = true; touched = true;
+  }
+  if (inQ || afterQ || fieldStarted || field !== "" || record.length || touched) {
+    pushRecord(line);
+  }
+  return records;
+}
+function makeFinding(severity, rule, driverId, driverName, logDate, message, over) {
+  return { severity: severity, rule: rule, driver_id: driverId,
+    driver_name: driverName, log_date: logDate, message: message,
+    over_minutes: over === undefined ? null : over };
+}
+function findingStr(f) {
+  var when = f.log_date === null || f.log_date === undefined ? "-" : isoDate(f.log_date);
+  var who = f.driver_id;
+  if (f.driver_name) who += " " + f.driver_name;
+  return "[" + f.severity.toUpperCase() + "] " + f.rule + " " + when + " " + who + ": " + f.message;
+}
+function findingDict(f) {
+  return { severity: f.severity, rule: f.rule, driver_id: f.driver_id,
+    driver_name: f.driver_name,
+    log_date: f.log_date === null || f.log_date === undefined ? null : isoDate(f.log_date),
+    message: f.message, over_minutes: f.over_minutes };
+}
+function rowGet(row, column) {
+  return row.has(column) ? row.get(column) : null;
+}
+function numberColumn(row, column, driverId, driverName, logDate, findings) {
+  var raw = rowGet(row, column);
+  if (raw === null || raw === undefined || String(raw).trim() === "") return null;
+  var value = pyFloat(String(raw).trim());
+  if (value === null) {
+    findings.push(makeFinding("error", RULE_RECORD, driverId, driverName, logDate,
+      "bad data: " + column + " " + pyRepr(raw) + " is not a number (" + RULE_RECORD + ")"));
+    return null;
+  }
+  if (value < 0) {
+    findings.push(makeFinding("error", RULE_RECORD, driverId, driverName, logDate,
+      "bad data: " + column + " is " + fmt2(value) + ", hours cannot be negative (" + RULE_RECORD + ")"));
+    return null;
+  }
+  return value;
+}
+function parseCsv(text) {
+  var records = parseCsvRecords(text);
+  if (!records.length) throw new Error("empty CSV file");
+  var fieldnames = records[0].fields;
+  var headers = {};
+  fieldnames.forEach(function (name) {
+    if (name !== null && name !== undefined) headers[name.trim().toLowerCase()] = true;
+  });
+  var daysByKey = new Map(), findings = [], rows = 0, r, i;
+  for (r = 1; r < records.length; r++) {
+    var rec = records[r];
+    rows += 1;
+    var rowNo = rec.line;
+    var rawMap = new Map();
+    for (i = 0; i < fieldnames.length; i++) {
+      rawMap.set(fieldnames[i], i < rec.fields.length ? rec.fields[i] : null);
+    }
+    var row = new Map();
+    rawMap.forEach(function (value, key) {
+      if (key === null || key === undefined) return;
+      row.set(String(key).trim().toLowerCase(), value);
+    });
+    var driverId = (rowGet(row, "driver_id") || "").trim();
+    var driverName = (rowGet(row, "driver_name") || "").trim();
+    if (!driverId) {
+      findings.push(makeFinding("error", RULE_RECORD, "", "", null,
+        "bad data: row " + rowNo + " has no driver_id (" + RULE_RECORD + ")"));
+      continue;
+    }
+    var logDate = parseDateValue(rowGet(row, "log_date"));
+    if (logDate === null) {
+      findings.push(makeFinding("error", RULE_RECORD, driverId, driverName, null,
+        "bad data: row " + rowNo + " has an unparseable log_date " +
+        pyRepr(rowGet(row, "log_date")) + " (" + RULE_RECORD + ")"));
+      continue;
+    }
+    var key = driverId + "\u0000" + logDate;
+    var day = daysByKey.get(key);
+    if (!day) {
+      day = { driver_id: driverId, driver_name: driverName, log_date: logDate,
+        events: [], driving_hours: null, on_duty_hours: null,
+        break_minutes: null, cycle_7day: null, cycle_8day: null,
+        cycle_hours: null, cycle_limit: null, certified: null,
+        restart_taken: false };
+      daysByKey.set(key, day);
+    }
+    if (driverName && !day.driver_name) day.driver_name = driverName;
+    var status = (rowGet(row, "duty_status") || "").trim().toLowerCase();
+    var statusOk = true;
+    if (status) {
+      if (VALID_STATUSES.indexOf(status) < 0) {
+        findings.push(makeFinding("error", RULE_RECORD, driverId, driverName, logDate,
+          "bad data: unknown duty_status " + pyRepr(status) +
+          ", expected one of off_duty, sleeper, driving, on_duty_not_driving (" + RULE_RECORD + ")"));
+        statusOk = false;
+      }
+    }
+    var start = parseDateTimeValue(rowGet(row, "event_start"), logDate);
+    var end = parseDateTimeValue(rowGet(row, "event_end"), logDate);
+    var rawStart = rowGet(row, "event_start"), rawEnd = rowGet(row, "event_end");
+    if (rawStart && start === null) {
+      findings.push(makeFinding("error", RULE_RECORD, driverId, driverName, logDate,
+        "bad data: unparseable event_start " + pyRepr(rawStart) + " (" + RULE_RECORD + ")"));
+    }
+    if (rawEnd && end === null) {
+      findings.push(makeFinding("error", RULE_RECORD, driverId, driverName, logDate,
+        "bad data: unparseable event_end " + pyRepr(rawEnd) + " (" + RULE_RECORD + ")"));
+    }
+    if ((rawStart && !rawEnd) || (rawEnd && !rawStart)) {
+      findings.push(makeFinding("error", RULE_RECORD, driverId, driverName, logDate,
+        "bad data: event_start without event_end, or the reverse (" + RULE_RECORD + ")"));
+    }
+    if (start !== null && end !== null) {
+      if (end <= start) {
+        findings.push(makeFinding("error", RULE_RECORD, driverId, driverName, logDate,
+          "bad data: event_end " + fmtTime(end) + " is not after event_start " +
+          fmtTime(start) + " (" + RULE_RECORD + ")"));
+      } else if (statusOk && status) {
+        day.events.push([start, end, status]);
+      }
+    }
+    var cols = [["driving_hours", "driving_hours"], ["on_duty_hours", "on_duty_hours"],
+      ["break_minutes", "break_minutes"], ["cycle_hours_7day", "cycle_7day"],
+      ["cycle_hours_8day", "cycle_8day"], ["cycle_hours", "cycle_hours"]];
+    for (i = 0; i < cols.length; i++) {
+      var value = numberColumn(row, cols[i][0], driverId, driverName, logDate, findings);
+      if (value !== null) {
+        var current = day[cols[i][1]];
+        if (current === null || value > current) day[cols[i][1]] = value;
+      }
+    }
+    if (Object.prototype.hasOwnProperty.call(headers, "cycle_limit")) {
+      var rawLimit = rowGet(row, "cycle_limit");
+      if (rawLimit === null || rawLimit === undefined || String(rawLimit).trim() === "") {
+        findings.push(makeFinding("error", RULE_RECORD, driverId, driverName, logDate,
+          "bad data: missing cycle_limit, expected 60 or 70 (" + RULE_RECORD + ")"));
+      } else {
+        var limit = pyIntStrict(rawLimit);
+        if (limit !== 60 && limit !== 70) {
+          findings.push(makeFinding("error", RULE_RECORD, driverId, driverName, logDate,
+            "bad data: cycle_limit " + pyRepr(rawLimit) + " is not 60 or 70 (" + RULE_RECORD + ")"));
+        } else if (day.cycle_limit === null) {
+          day.cycle_limit = limit;
+        }
+      }
+    }
+    if (Object.prototype.hasOwnProperty.call(headers, "certified")) {
+      var rawCert = rowGet(row, "certified");
+      if (rawCert === null || rawCert === undefined || String(rawCert).trim() === "") {
+        day.certified = false;
+      } else {
+        var certValue = parseYesNo(rawCert);
+        if (certValue === null) {
+          findings.push(makeFinding("error", RULE_RECORD, driverId, driverName, logDate,
+            "bad data: certified " + pyRepr(rawCert) + " is not yes or no (" + RULE_RECORD + ")"));
+        } else if (certValue === false) {
+          day.certified = false;
+        } else if (day.certified === null) {
+          day.certified = true;
+        }
+      }
+    }
+    if (parseYesNo(rowGet(row, "restart_taken")) === true) day.restart_taken = true;
+  }
+  var days = Array.from(daysByKey.values());
+  days.sort(function (a, b) {
+    if (a.driver_id < b.driver_id) return -1;
+    if (a.driver_id > b.driver_id) return 1;
+    return a.log_date - b.log_date;
+  });
+  return { days: days, findings: findings, rows: rows };
+}
+function cmpEvents(a, b) {
+  if (a[0] !== b[0]) return a[0] - b[0];
+  if (a[1] !== b[1]) return a[1] - b[1];
+  if (a[2] < b[2]) return -1;
+  if (a[2] > b[2]) return 1;
+  return 0;
+}
+function mergeIntervals(intervals) {
+  var sorted = intervals.slice().sort(function (a, b) {
+    return a[0] !== b[0] ? a[0] - b[0] : a[1] - b[1];
+  });
+  var merged = [];
+  sorted.forEach(function (pair) {
+    var start = pair[0], end = pair[1];
+    if (merged.length && start <= merged[merged.length - 1][1]) {
+      if (end > merged[merged.length - 1][1]) merged[merged.length - 1][1] = end;
+    } else merged.push([start, end]);
+  });
+  return merged;
+}
+function minutesBetween(start, end) { return (end - start) / 60.0; }
+function overlapMinutes(intervals, start, end) {
+  var total = 0.0;
+  intervals.forEach(function (pair) {
+    var low = Math.max(pair[0], start), high = Math.min(pair[1], end);
+    if (high > low) total += minutesBetween(low, high);
+  });
+  return total;
+}
+function analyzeEvents(events, breakThreshold) {
+  var driving = [], onDuty = [], i;
+  events.forEach(function (ev) {
+    if (ev[2] === DRIVING) driving.push([ev[0], ev[1]]);
+    if (ev[2] === DRIVING || ev[2] === ON_DUTY) onDuty.push([ev[0], ev[1]]);
+  });
+  var mergedDriving = mergeIntervals(driving);
+  var mergedOnDuty = mergeIntervals(onDuty);
+  var drivingHours = 0, onDutyHours = 0;
+  mergedDriving.forEach(function (p) { drivingHours += minutesBetween(p[0], p[1]); });
+  mergedOnDuty.forEach(function (p) { onDutyHours += minutesBetween(p[0], p[1]); });
+  drivingHours /= 60.0; onDutyHours /= 60.0;
+  var dutyStarts = [];
+  events.forEach(function (ev) {
+    if (ev[2] === DRIVING || ev[2] === ON_DUTY) dutyStarts.push(ev[0]);
+  });
+  var windowOver = 0.0;
+  if (dutyStarts.length && mergedDriving.length) {
+    var windowEnd = Math.min.apply(null, dutyStarts) + WINDOW_HOURS * 3600;
+    var farFuture = Math.max.apply(null, mergedDriving.map(function (p) { return p[1]; })) + 86400;
+    windowOver = overlapMinutes(mergedDriving, windowEnd, farFuture);
+  }
+  var ordered = events.slice().sort(cmpEvents);
+  var cumDriving = 0.0, run = 0.0, longestBreak = 0.0, breakOver = 0.0;
+  var lateBreak = false, prevEnd = null;
+  var breakAfter = BREAK_AFTER_HOURS * 60.0;
+  for (i = 0; i < ordered.length; i++) {
+    var start = ordered[i][0], end = ordered[i][1], status = ordered[i][2];
+    var gap = 0.0;
+    if (prevEnd !== null && start > prevEnd) gap = minutesBetween(prevEnd, start);
+    var duration = minutesBetween(start, end);
+    if (status === DRIVING) {
+      run += gap;
+      if (run >= breakThreshold) {
+        if (cumDriving >= LATE_BREAK_MINUTES && !lateBreak) lateBreak = true;
+        cumDriving = 0.0; run = 0.0;
+      }
+      if (cumDriving >= breakAfter) breakOver += duration;
+      else if (cumDriving + duration > breakAfter) breakOver += cumDriving + duration - breakAfter;
+      cumDriving += duration;
+      run = 0.0;
+    } else {
+      run += gap + duration;
+      if (run > longestBreak) longestBreak = run;
+      if (run >= breakThreshold) {
+        if (cumDriving >= LATE_BREAK_MINUTES && !lateBreak) lateBreak = true;
+        cumDriving = 0.0;
+      }
+    }
+    if (prevEnd === null || end > prevEnd) prevEnd = end;
+  }
+  return { driving_hours: drivingHours, on_duty_hours: onDutyHours,
+    longest_break: longestBreak, window_over_minutes: windowOver,
+    break_over_minutes: breakOver, late_break: lateBreak };
+}
+function cycleHours(day, limit) {
+  var order = limit === 60 ? ["cycle_7day", "cycle_hours", "cycle_8day"]
+    : ["cycle_8day", "cycle_hours", "cycle_7day"];
+  for (var i = 0; i < order.length; i++) {
+    if (day[order[i]] !== null && day[order[i]] !== undefined) return day[order[i]];
+  }
+  return null;
+}
+function audit(days, asOf, cycleDefault, breakThreshold) {
+  var findings = [];
+  days.forEach(function (day) {
+    var driverId = day.driver_id, name = day.driver_name, logDate = day.log_date;
+    var analysis = null, driving, onDuty, eventMode = false;
+    if (day.events.length) {
+      analysis = analyzeEvents(day.events, breakThreshold);
+      driving = analysis.driving_hours;
+      onDuty = analysis.on_duty_hours;
+      eventMode = true;
+    } else {
+      driving = day.driving_hours;
+      onDuty = day.on_duty_hours;
+    }
+    if (day.events.length) {
+      var orderedEv = day.events.slice().sort(cmpEvents);
+      var runningEnd = null;
+      for (var i = 0; i < orderedEv.length; i++) {
+        var st = orderedEv[i][0], en = orderedEv[i][1];
+        if (runningEnd !== null && st < runningEnd) {
+          findings.push(makeFinding("error", RULE_RECORD, driverId, name, logDate,
+            "impossible day: duty events overlap at " + fmtTime(st) +
+            ", two statuses cover the same time (" + RULE_RECORD + ")"));
+          break;
+        }
+        if (runningEnd === null || en > runningEnd) runningEnd = en;
+      }
+    }
+    if (driving !== null && driving !== undefined && driving > DRIVE_LIMIT_HOURS) {
+      var over11 = overMinutes(driving - DRIVE_LIMIT_HOURS);
+      findings.push(makeFinding("error", RULE_11H, driverId, name, logDate,
+        "driving " + fmt2(driving) + " hours exceeds the 11-hour driving limit by " +
+        over11 + " minutes (" + RULE_11H + ")", over11));
+    } else if (driving !== null && driving !== undefined && driving > NEAR_DRIVE_HOURS) {
+      findings.push(makeFinding("warning", RULE_11H, driverId, name, logDate,
+        "driving " + fmt2(driving) + " hours is within 30 minutes of the 11-hour driving limit (" + RULE_11H + ")"));
+    }
+    if (eventMode && analysis.window_over_minutes > 0) {
+      var overWin = pyRoundInt(analysis.window_over_minutes);
+      findings.push(makeFinding("error", RULE_14H, driverId, name, logDate,
+        "driving continued " + overWin + " minutes past the 14-hour on-duty window (" + RULE_14H + ")", overWin));
+    } else if (eventMode) {
+      var dStarts = [], dEnds = [];
+      day.events.forEach(function (ev) {
+        if (ev[2] === DRIVING || ev[2] === ON_DUTY) { dStarts.push(ev[0]); dEnds.push(ev[1]); }
+      });
+      if (dStarts.length && dEnds.length) {
+        var span = minutesBetween(Math.min.apply(null, dStarts), Math.max.apply(null, dEnds)) / 60.0;
+        if (span > NEAR_WINDOW_HOURS && span <= WINDOW_HOURS) {
+          findings.push(makeFinding("warning", RULE_14H, driverId, name, logDate,
+            "on-duty window ran " + fmt2(span) + " hours, within 1 hour of the 14-hour limit (" + RULE_14H + ")"));
+        }
+      }
+    } else if (!eventMode && onDuty !== null && onDuty !== undefined && onDuty > WINDOW_HOURS &&
+        driving !== null && driving !== undefined && driving > 0) {
+      findings.push(makeFinding("warning", RULE_14H, driverId, name, logDate,
+        "on-duty time is " + fmt2(onDuty) + " hours, over 14 hours, but the 14-hour window cannot be verified from day totals alone, check the event times (" + RULE_14H + ")"));
+    } else if (!eventMode && onDuty !== null && onDuty !== undefined && onDuty > NEAR_WINDOW_HOURS &&
+        onDuty <= WINDOW_HOURS && driving !== null && driving !== undefined && driving > 0) {
+      findings.push(makeFinding("warning", RULE_14H, driverId, name, logDate,
+        "on-duty time is " + fmt2(onDuty) + " hours, within 1 hour of the 14-hour window (" + RULE_14H + ")"));
+    }
+    if (eventMode && analysis.break_over_minutes > 0) {
+      var overBreak = pyRoundInt(analysis.break_over_minutes);
+      findings.push(makeFinding("error", RULE_BREAK, driverId, name, logDate,
+        "drove " + overBreak + " minutes past 8 cumulative driving hours without a " +
+        fmt0(breakThreshold) + "-minute break (" + RULE_BREAK + ")", overBreak));
+    } else if (eventMode && analysis.late_break) {
+      findings.push(makeFinding("warning", RULE_BREAK, driverId, name, logDate,
+        "break was taken after 7.5 cumulative driving hours, close to the 8-hour break point (" + RULE_BREAK + ")"));
+    } else if (!eventMode && driving !== null && driving !== undefined && driving > BREAK_AFTER_HOURS) {
+      if (day.break_minutes === null || day.break_minutes === undefined) {
+        findings.push(makeFinding("warning", RULE_BREAK, driverId, name, logDate,
+          "drove " + fmt2(driving) + " hours with no break recorded, the 30-minute break after 8 driving hours cannot be verified (" + RULE_BREAK + ")"));
+      } else if (day.break_minutes < breakThreshold) {
+        var overShort = overMinutes(driving - BREAK_AFTER_HOURS);
+        findings.push(makeFinding("error", RULE_BREAK, driverId, name, logDate,
+          "drove " + fmt2(driving) + " hours with only a " + fmt0(day.break_minutes) +
+          "-minute break, under the " + fmt0(breakThreshold) +
+          "-minute break required after 8 driving hours (" + RULE_BREAK + ")", overShort));
+      }
+    }
+    var limit = day.cycle_limit !== null && day.cycle_limit !== undefined ? day.cycle_limit : cycleDefault;
+    var cycle = cycleHours(day, limit);
+    if (cycle !== null && cycle !== undefined && !day.restart_taken) {
+      if (cycle > limit) {
+        var overCycle = overMinutes(cycle - limit);
+        findings.push(makeFinding("error", RULE_CYCLE, driverId, name, logDate,
+          "cycle total " + fmt2(cycle) + " hours exceeds the " + limit + "-hour limit by " +
+          overCycle + " minutes with no 34-hour restart (" + RULE_CYCLE + ")", overCycle));
+      } else if (cycle >= limit - NEAR_CYCLE_HOURS) {
+        findings.push(makeFinding("warning", RULE_CYCLE, driverId, name, logDate,
+          "cycle total " + fmt2(cycle) + " hours is within " + fmt0(NEAR_CYCLE_HOURS) +
+          " hours of the " + limit + "-hour limit (" + RULE_CYCLE + ")"));
+      }
+    }
+    if (day.certified === false) {
+      findings.push(makeFinding("error", RULE_CERT, driverId, name, logDate,
+        "log was never reviewed and certified by the driver (" + RULE_CERT + ")"));
+    }
+    if (driving !== null && driving !== undefined && onDuty !== null && onDuty !== undefined &&
+        driving + onDuty > 24.0) {
+      findings.push(makeFinding("error", RULE_RECORD, driverId, name, logDate,
+        "impossible day: driving " + fmt2(driving) + " hours plus on-duty " + fmt2(onDuty) +
+        " hours is over 24 hours in a day (" + RULE_RECORD + ")"));
+    }
+    if (driving !== null && driving !== undefined && driving > 0 && onDuty === 0) {
+      findings.push(makeFinding("error", RULE_RECORD, driverId, name, logDate,
+        "impossible day: " + fmt2(driving) + " driving hours with zero on-duty hours (" + RULE_RECORD + ")"));
+    }
+  });
+  var byDriver = new Map();
+  days.forEach(function (day) {
+    if (!byDriver.has(day.driver_id)) byDriver.set(day.driver_id, []);
+    byDriver.get(day.driver_id).push(day);
+  });
+  var driverIds = Array.from(byDriver.keys()).sort();
+  driverIds.forEach(function (driverId) {
+    var group = byDriver.get(driverId);
+    var name = "";
+    for (var i = 0; i < group.length; i++) {
+      if (group[i].driver_name) { name = group[i].driver_name; break; }
+    }
+    var dates = group.map(function (item) { return item.log_date; }).sort(function (a, b) { return a - b; });
+    var first = dates[0], last = dates[dates.length - 1];
+    var present = {};
+    dates.forEach(function (d) { present[d] = true; });
+    var end = last < asOf ? last : asOf;
+    var current = first;
+    while (current <= end) {
+      if (!present[current]) {
+        findings.push(makeFinding("error", RULE_LOG, driverId, name, current,
+          "no log on file for " + isoDate(current) + ", a daily record is required (" + RULE_LOG + ")"));
+      }
+      current += 1;
+    }
+    var gap = asOf - last;
+    if (gap > 1) {
+      findings.push(makeFinding("warning", RULE_LOG, driverId, name, last,
+        "no log since " + isoDate(last) + ", " + gap + " days before the as-of date (" + RULE_LOG + ")"));
+    }
+  });
+  return findings;
+}
+function summarize(days, findings, rows) {
+  var errors = 0, warnings = 0;
+  findings.forEach(function (item) {
+    if (item.severity === "error") errors += 1; else warnings += 1;
+  });
+  var driverSet = {};
+  days.forEach(function (day) { driverSet[day.driver_id] = true; });
+  var drivers = Object.keys(driverSet).sort();
+  var byRule = {};
+  findings.forEach(function (item) {
+    if (item.severity === "error") byRule[item.rule] = (byRule[item.rule] || 0) + 1;
+  });
+  var violations = {};
+  Object.keys(byRule).sort().forEach(function (rule) { violations[rule] = byRule[rule]; });
+  var perDriver = new Map();
+  findings.forEach(function (item) {
+    if (!perDriver.has(item.driver_id)) {
+      perDriver.set(item.driver_id, { driver_id: item.driver_id,
+        driver_name: item.driver_name, errors: 0, warnings: 0,
+        over_minutes: 0, by_day: {} });
+    }
+    var row = perDriver.get(item.driver_id);
+    if (item.severity === "error") row.errors += 1; else row.warnings += 1;
+    if (item.over_minutes) {
+      row.over_minutes += item.over_minutes;
+      if (item.log_date !== null && item.log_date !== undefined) {
+        var k = isoDate(item.log_date);
+        row.by_day[k] = (row.by_day[k] || 0) + item.over_minutes;
+      }
+    }
+  });
+  var table = [];
+  drivers.forEach(function (driverId) {
+    var row = perDriver.get(driverId);
+    if (!row) {
+      var firstName = "";
+      for (var i = 0; i < days.length; i++) {
+        if (days[i].driver_id === driverId) { firstName = days[i].driver_name; break; }
+      }
+      table.push({ driver_id: driverId, driver_name: firstName, errors: 0,
+        warnings: 0, over_minutes: 0, worst_day: "" });
+      return;
+    }
+    var worstDay = "", best = null;
+    Object.keys(row.by_day).sort().forEach(function (k) {
+      if (best === null || row.by_day[k] > best) { best = row.by_day[k]; worstDay = k; }
+    });
+    table.push({ driver_id: row.driver_id, driver_name: row.driver_name,
+      errors: row.errors, warnings: row.warnings,
+      over_minutes: row.over_minutes, worst_day: worstDay });
+  });
+  table.sort(function (a, b) {
+    if (a.errors !== b.errors) return b.errors - a.errors;
+    if (a.over_minutes !== b.over_minutes) return b.over_minutes - a.over_minutes;
+    if (a.driver_id < b.driver_id) return -1;
+    if (a.driver_id > b.driver_id) return 1;
+    return 0;
+  });
+  return { rows: rows, drivers: drivers.length, days: days.length,
+    errors: errors, warnings: warnings, findings: findings.length,
+    violations_by_rule: violations, per_driver: table };
+}
+function padRight(s, w) { s = String(s); while (s.length < w) s += " "; return s; }
+function padLeft(s, w) { s = String(s); while (s.length < w) s = " " + s; return s; }
+function renderText(days, findings, summary) {
+  var lines = findings.map(findingStr);
+  lines.push("");
+  lines.push("Rows: " + summary.rows + ", drivers: " + summary.drivers +
+    ", days: " + summary.days + ", errors: " + summary.errors +
+    ", warnings: " + summary.warnings);
+  var rules = Object.keys(summary.violations_by_rule);
+  if (rules.length) {
+    lines.push("");
+    lines.push("Violations by rule:");
+    rules.forEach(function (rule) {
+      lines.push("  " + rule + "  " + summary.violations_by_rule[rule]);
+    });
+  }
+  lines.push("");
+  lines.push("Repeat offenders:");
+  lines.push(padRight("driver", 8) + " " + padRight("name", 18) + " " +
+    padLeft("errors", 6) + " " + padLeft("warnings", 8) + " " +
+    padLeft("over (min)", 10) + " " + padLeft("worst day", 12));
+  summary.per_driver.forEach(function (row) {
+    lines.push(padRight(row.driver_id, 8) + " " +
+      padRight(row.driver_name.slice(0, 18), 18) + " " +
+      padLeft(row.errors, 6) + " " + padLeft(row.warnings, 8) + " " +
+      padLeft(row.over_minutes, 10) + " " + padLeft(row.worst_day || "-", 12));
+  });
+  if (summary.findings === 0) { lines.push(""); lines.push("All logs clean."); }
+  return lines.join("\n") + "\n";
+}
+function renderJson(days, findings, summary) {
+  var report = { rows: summary.rows, drivers: summary.drivers,
+    days: summary.days, errors: summary.errors, warnings: summary.warnings,
+    findings: findings.map(findingDict),
+    violations_by_rule: summary.violations_by_rule,
+    per_driver: summary.per_driver };
+  var text = JSON.stringify(report, null, 2);
+  text = text.replace(/[\u0080-\uffff]/g, function (ch) {
+    var hex = ch.charCodeAt(0).toString(16);
+    while (hex.length < 4) hex = "0" + hex;
+    return "\\u" + hex;
+  });
+  return text + "\n";
+}
+window.runTool = function (csvText, options) {
+  options = options || {};
+  var cycleOpt = options.cycle !== undefined ? options.cycle : options["cycle"];
+  var breakOpt = options.breakMinutes !== undefined ? options.breakMinutes
+    : (options.break_minutes !== undefined ? options.break_minutes : options["break-minutes"]);
+  var asOfOpt = options.asOf !== undefined ? options.asOf
+    : (options.as_of !== undefined ? options.as_of : options["as-of"]);
+  var jsonOpt = options.json !== undefined ? options.json : options["json"];
+  var cycleDefault = 70;
+  if (cycleOpt !== undefined && cycleOpt !== null && cycleOpt !== "") {
+    cycleDefault = parseInt(String(cycleOpt), 10);
+    if (cycleDefault !== 60 && cycleDefault !== 70) {
+      return "ERROR: --cycle must be 60 or 70\n";
+    }
+  }
+  var breakThreshold = 30.0;
+  if (breakOpt !== undefined && breakOpt !== null && breakOpt !== "") {
+    var parsedBreak = pyFloat(String(breakOpt));
+    if (parsedBreak === null) return "ERROR: --break-minutes must be a number\n";
+    breakThreshold = parsedBreak;
+  }
+  var asOf;
+  if (asOfOpt === undefined || asOfOpt === null || String(asOfOpt) === "") {
+    var now = new Date();
+    asOf = daysFromCivil(now.getFullYear(), now.getMonth() + 1, now.getDate());
+  } else {
+    asOf = parseDateValue(String(asOfOpt));
+    if (asOf === null) {
+      return "ERROR: --as-of " + pyRepr(String(asOfOpt)) + " is not a readable date\n";
+    }
+  }
+  var parsed;
+  try { parsed = parseCsv(csvText || ""); }
+  catch (e) { return "ERROR: " + e.message + "\n"; }
+  var findings = parsed.findings.concat(audit(parsed.days, asOf, cycleDefault, breakThreshold));
+  var summary = summarize(parsed.days, findings, parsed.rows);
+  if (jsonOpt) return renderJson(parsed.days, findings, summary);
+  return renderText(parsed.days, findings, summary);
+};
+</script>
+<script>
+var SAMPLE = `driver_id,driver_name,log_date,duty_status,event_start,event_end,driving_hours,on_duty_hours,cycle_hours_7day,cycle_hours_8day,break_minutes,certified,cycle_limit,restart_taken
+D001,Alice Torres,2026-11-29,,,,8.0,10.0,,52.0,45,yes,70,no
+D001,Alice Torres,2026-11-30,,,,11.5,12.5,,63.5,30,yes,70,no
+D001,Alice Torres,2026-12-02,on_duty_not_driving,06:00,06:30,,,,64.0,,yes,70,no
+D001,Alice Torres,2026-12-02,driving,06:30,11:30,,,,64.0,,yes,70,no
+D001,Alice Torres,2026-12-02,sleeper,11:30,16:30,,,,64.0,,yes,70,no
+D001,Alice Torres,2026-12-02,driving,16:30,20:30,,,,64.0,,yes,70,no
+D001,Alice Torres,2026-12-03,driving,06:00,10:00,,,,60.0,,yes,70,no
+D001,Alice Torres,2026-12-03,on_duty_not_driving,10:00,10:15,,,,60.0,,yes,70,no
+D001,Alice Torres,2026-12-03,driving,10:15,15:15,,,,60.0,,yes,70,no
+D001,Alice Torres,2026-12-04,,,,8.0,10.5,,71.5,45,yes,70,no
+D002,Ben Ortiz,2026-11-29,,,,7.5,9.0,40.0,,60,yes,60,no
+D002,Ben Ortiz,2026-11-30,,,,8.0,10.0,48.0,,45,no,60,no
+D002,Ben Ortiz,2026-12-01,,,,8.5,10.5,52.0,,30,yes,60,no
+D002,Ben Ortiz,2026-12-02,,,,12.0,13.0,54.0,,30,yes,60,no
+D002,Ben Ortiz,2026-12-03,driving,06:00,08:00,,,50.0,,,yes,60,no
+D002,Ben Ortiz,2026-12-03,driving,08:00,07:00,,,50.0,,,yes,60,no
+D002,Ben Ortiz,2026-12-03,waiting,09:00,10:00,,,50.0,,,yes,60,no
+D002,Ben Ortiz,2026-12-03,,,,-2.0,,50.0,,,yes,60,no
+D002,Ben Ortiz,2026-12-04,,,,8.0,10.0,61.5,,45,yes,60,no
+D003,Carla Mendes,2026-11-29,,,,8.0,10.0,,45.0,45,yes,70,no
+D003,Carla Mendes,2026-11-30,,,,8.5,10.5,,50.0,30,yes,70,no
+D003,Carla Mendes,2026-12-01,,,,7.0,9.0,,52.0,60,yes,70,no
+D003,Carla Mendes,2026-12-02,,,,9.0,11.0,,55.0,45,yes,70,no
+D003,Carla Mendes,2026-12-03,,,,8.0,10.0,,57.0,30,yes,70,no
+D003,Carla Mendes,2026-12-04,,,,7.5,9.5,,58.0,45,yes,70,no
+`;
+var inputEl = document.getElementById("input");
+var outEl = document.getElementById("out");
+var outJsonEl = document.getElementById("out-json");
+var lastReport = "";
+function readFileInto(el, input) {
+  input.addEventListener("change", function (ev) {
+    var f = ev.target.files && ev.target.files[0];
+    if (!f) return;
+    var reader = new FileReader();
+    reader.onload = function () { el.value = String(reader.result || ""); };
+    reader.readAsText(f);
+  });
+}
+readFileInto(inputEl, document.getElementById("file"));
+document.getElementById("sample").addEventListener("click", function () {
+  inputEl.value = SAMPLE;
+});
+function currentOptions() {
+  return {
+    cycle: document.getElementById("opt-cycle").value,
+    breakMinutes: document.getElementById("opt-break").value,
+    asOf: document.getElementById("opt-asof").value,
+    json: document.getElementById("opt-json").checked
+  };
+}
+document.getElementById("run").addEventListener("click", function () {
+  var options = currentOptions();
+  try {
+    lastReport = window.runTool(inputEl.value, options);
+    outEl.textContent = lastReport;
+    var jsonOptions = { cycle: options.cycle, breakMinutes: options.breakMinutes,
+      asOf: options.asOf, json: true };
+    outJsonEl.textContent = window.runTool(inputEl.value, jsonOptions);
+  } catch (e) {
+    lastReport = "ERROR: " + e.message + "\n";
+    outEl.textContent = lastReport;
+  }
+});
+document.getElementById("download").addEventListener("click", function () {
+  var text = lastReport || outEl.textContent;
+  var blob = new Blob([text], { type: "text/plain" });
+  var url = URL.createObjectURL(blob);
+  var a = document.createElement("a");
+  a.href = url;
+  a.download = document.getElementById("opt-json").checked ? "truck-hos-report.json" : "truck-hos-report.txt";
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+});
+</script>
+</body>
+</html>
