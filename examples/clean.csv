@@ -1,0 +1,7 @@
+driver_id,driver_name,log_date,duty_status,event_start,event_end,driving_hours,on_duty_hours,cycle_hours_7day,cycle_hours_8day,break_minutes,certified,cycle_limit,restart_taken
+E001,Dana Cole,2026-12-02,,,,8.0,10.0,,50.0,45,yes,70,no
+E001,Dana Cole,2026-12-03,,,,8.5,10.5,,55.0,30,yes,70,no
+E001,Dana Cole,2026-12-04,,,,7.5,9.5,,58.0,60,yes,70,no
+E002,Eli Ford,2026-12-02,,,,7.0,9.0,40.0,,45,yes,60,no
+E002,Eli Ford,2026-12-03,,,,8.0,10.0,44.0,,30,yes,60,no
+E002,Eli Ford,2026-12-04,,,,8.0,10.0,48.0,,45,yes,60,no

@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "truck-hos-doctor"
+version = "1.0.0"
+description = "Audit an ELD duty-status CSV export against the FMCSA hours of service rules in 49 CFR Part 395"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.10"
+
+[project.scripts]
+truck-hos-doctor = "truck_hos_doctor:main_entry"
+
+[tool.setuptools]
+py-modules = ["truck_hos_doctor"]

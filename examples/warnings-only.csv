@@ -1,0 +1,9 @@
+driver_id,driver_name,log_date,duty_status,event_start,event_end,driving_hours,on_duty_hours,cycle_hours_7day,cycle_hours_8day,break_minutes,certified,cycle_limit,restart_taken
+F001,Gina Hale,2026-12-02,,,,10.75,12.5,,68.5,30,yes,70,no
+F001,Gina Hale,2026-12-03,,,,9.0,13.5,,60.0,45,yes,70,no
+F001,Gina Hale,2026-12-04,driving,06:00,13:45,,,,62.0,,yes,70,no
+F001,Gina Hale,2026-12-04,off_duty,13:45,14:15,,,,62.0,,yes,70,no
+F001,Gina Hale,2026-12-04,driving,14:15,16:00,,,,62.0,,yes,70,no
+F002,Hank Ives,2026-12-02,,,,10.6,12.0,57.0,,30,yes,60,no
+F002,Hank Ives,2026-12-03,,,,8.0,11.0,59.0,,45,yes,60,no
+F002,Hank Ives,2026-12-04,,,,9.0,13.2,50.0,,30,yes,60,no

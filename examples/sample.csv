@@ -1,0 +1,26 @@
+driver_id,driver_name,log_date,duty_status,event_start,event_end,driving_hours,on_duty_hours,cycle_hours_7day,cycle_hours_8day,break_minutes,certified,cycle_limit,restart_taken
+D001,Alice Torres,2026-11-29,,,,8.0,10.0,,52.0,45,yes,70,no
+D001,Alice Torres,2026-11-30,,,,11.5,12.5,,63.5,30,yes,70,no
+D001,Alice Torres,2026-12-02,on_duty_not_driving,06:00,06:30,,,,64.0,,yes,70,no
+D001,Alice Torres,2026-12-02,driving,06:30,11:30,,,,64.0,,yes,70,no
+D001,Alice Torres,2026-12-02,sleeper,11:30,16:30,,,,64.0,,yes,70,no
+D001,Alice Torres,2026-12-02,driving,16:30,20:30,,,,64.0,,yes,70,no
+D001,Alice Torres,2026-12-03,driving,06:00,10:00,,,,60.0,,yes,70,no
+D001,Alice Torres,2026-12-03,on_duty_not_driving,10:00,10:15,,,,60.0,,yes,70,no
+D001,Alice Torres,2026-12-03,driving,10:15,15:15,,,,60.0,,yes,70,no
+D001,Alice Torres,2026-12-04,,,,8.0,10.5,,71.5,45,yes,70,no
+D002,Ben Ortiz,2026-11-29,,,,7.5,9.0,40.0,,60,yes,60,no
+D002,Ben Ortiz,2026-11-30,,,,8.0,10.0,48.0,,45,no,60,no
+D002,Ben Ortiz,2026-12-01,,,,8.5,10.5,52.0,,30,yes,60,no
+D002,Ben Ortiz,2026-12-02,,,,12.0,13.0,54.0,,30,yes,60,no
+D002,Ben Ortiz,2026-12-03,driving,06:00,08:00,,,50.0,,,yes,60,no
+D002,Ben Ortiz,2026-12-03,driving,08:00,07:00,,,50.0,,,yes,60,no
+D002,Ben Ortiz,2026-12-03,waiting,09:00,10:00,,,50.0,,,yes,60,no
+D002,Ben Ortiz,2026-12-03,,,,-2.0,,50.0,,,yes,60,no
+D002,Ben Ortiz,2026-12-04,,,,8.0,10.0,61.5,,45,yes,60,no
+D003,Carla Mendes,2026-11-29,,,,8.0,10.0,,45.0,45,yes,70,no
+D003,Carla Mendes,2026-11-30,,,,8.5,10.5,,50.0,30,yes,70,no
+D003,Carla Mendes,2026-12-01,,,,7.0,9.0,,52.0,60,yes,70,no
+D003,Carla Mendes,2026-12-02,,,,9.0,11.0,,55.0,45,yes,70,no
+D003,Carla Mendes,2026-12-03,,,,8.0,10.0,,57.0,30,yes,70,no
+D003,Carla Mendes,2026-12-04,,,,7.5,9.5,,58.0,45,yes,70,no
