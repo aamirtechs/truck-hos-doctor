@@ -11,6 +11,7 @@ day against the hours of service rules in 49 CFR Part 395:
 * missing logs and gaps in the prior 7 days (395.8(k)(2))
 * uncertified days (395.30)
 * impossible days and bad data (395.8(a))
+* short-haul exception days flagged as informational warnings (395.1(e))
 
 Every finding cites the rule it breaks. Output is a per-driver violation list
 plus a repeat offender table, as text or JSON. Zero dependencies, Python 3.10
@@ -52,6 +53,7 @@ RULE_CYCLE = "395.3(b)"
 RULE_LOG = "395.8(k)(2)"
 RULE_CERT = "395.30"
 RULE_RECORD = "395.8(a)"
+RULE_SHORT_HAUL = "395.1(e)"
 
 YES_VALUES = ("yes", "true", "1", "y")
 NO_VALUES = ("no", "false", "0", "n")
@@ -452,7 +454,34 @@ def _over_minutes(hours_over):
     return int(round(hours_over * 60.0))
 
 
-def audit(days, as_of, cycle_default=70, break_threshold=30.0):
+def _short_haul_qualifies(day, analysis, short_haul_hours):
+    """True when a day fits the short-haul pattern in 395.1(e).
+
+    Driving under 11 hours, on-duty under 14 hours, and no driving
+    after short_haul_hours from coming on duty. Event times are needed
+    to check the cutoff, so days without events never qualify.
+    """
+    if not day.events or analysis is None:
+        return False
+    if analysis["driving_hours"] >= DRIVE_LIMIT_HOURS:
+        return False
+    if analysis["on_duty_hours"] >= WINDOW_HOURS:
+        return False
+    duty_starts = [s for s, e, status in day.events
+                   if status in (DRIVING, ON_DUTY)]
+    if not duty_starts:
+        return False
+    cutoff = min(duty_starts) + timedelta(hours=short_haul_hours)
+    driving = [(s, e) for s, e, status in day.events if status == DRIVING]
+    merged = _merge_intervals(driving)
+    if not merged:
+        return False
+    far_future = max(e for s, e in merged) + timedelta(days=1)
+    return _overlap_minutes(merged, cutoff, far_future) <= 0
+
+
+def audit(days, as_of, cycle_default=70, break_threshold=30.0,
+            short_haul_hours=12.0):
     """Audit day records against Part 395, returning findings."""
     findings = []
     as_of_date = as_of.date() if isinstance(as_of, datetime) else as_of
@@ -560,6 +589,13 @@ def audit(days, as_of, cycle_default=70, break_threshold=30.0):
                     % (driving, day.break_minutes, break_threshold,
                        RULE_BREAK),
                     over_minutes=over))
+        if _short_haul_qualifies(day, analysis, short_haul_hours):
+            findings.append(Finding(
+                "warning", RULE_SHORT_HAUL, driver_id, name, log_date,
+                "day looks like a short-haul exception day: driving "
+                "%.2f hours, on-duty %.2f hours, no driving after %.0f "
+                "hours from coming on duty (%s)"
+                % (driving, on_duty, short_haul_hours, RULE_SHORT_HAUL)))
         limit = day.cycle_limit if day.cycle_limit is not None else cycle_default
         cycle = _cycle_hours(day, limit)
         if cycle is not None and not day.restart_taken:
@@ -754,6 +790,10 @@ def build_parser():
     parser.add_argument("--break-minutes", type=float, default=30.0,
                         help="break length in minutes required after 8 "
                              "cumulative driving hours (default: 30)")
+    parser.add_argument("--short-haul-hours", type=float, default=12.0,
+                        help="hours from coming on duty after which driving "
+                             "disqualifies a day from the short-haul "
+                             "exception (default: 12)")
     return parser
 
 
@@ -779,7 +819,8 @@ def main(argv=None):
     except (OSError, ValueError) as exc:
         print("error: %s" % exc, file=sys.stderr)
         return 2
-    findings.extend(audit(days, as_of, args.cycle, args.break_minutes))
+    findings.extend(audit(days, as_of, args.cycle, args.break_minutes,
+                          args.short_haul_hours))
     summary = summarize(days, findings, rows)
     if args.json:
         report = render_json(days, findings, summary)
