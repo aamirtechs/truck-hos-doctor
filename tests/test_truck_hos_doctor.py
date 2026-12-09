@@ -7,7 +7,7 @@ import sys
 import tempfile
 import unittest
 from contextlib import redirect_stdout
-from datetime import date
+from datetime import date, datetime, timedelta
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -570,6 +570,45 @@ class TestExamples(unittest.TestCase):
         self.assertIn("395.3(a)(2)  30", text)
         self.assertIn("395.3(a)(3)(ii)  60", text)
         self.assertIn("395.3(b)  180", text)
+
+    def test_split_sleeper_pair_behavior_and_short_pair(self):
+        day_start = datetime(2026, 12, 4, 6, 0)
+        events = [
+            (day_start, day_start + timedelta(hours=1), hos.ON_DUTY),
+            (day_start + timedelta(hours=1), day_start + timedelta(hours=5), hos.DRIVING),
+            (day_start + timedelta(hours=5), day_start + timedelta(hours=8), "sleeper"),
+            (day_start + timedelta(hours=8), day_start + timedelta(hours=11), hos.DRIVING),
+            (day_start + timedelta(hours=11), day_start + timedelta(hours=18), "sleeper"),
+            (day_start + timedelta(hours=18), day_start + timedelta(hours=21), hos.DRIVING),
+        ]
+        day = hos.DayRecord(driver_id="D-9", driver_name="Alex", log_date=date(2026, 12, 4),
+                            events=events, certified=True)
+
+        # Default (flag off): driving at hours 18-21 exceeds the 14h window.
+        off_findings = hos.audit([day], AS_OF)
+        self.assertTrue(any(f.rule == hos.RULE_14H and f.severity == "error" for f in off_findings))
+
+        # Flag on: 3h + 7h = 10h qualifying sleeper pair resets the 14h window.
+        on_findings = hos.audit([day], AS_OF, split_sleeper=True)
+        self.assertFalse(any(f.rule == hos.RULE_14H for f in on_findings))
+
+        # Too short pair (2h + 7h = 9h < 10h): still triggers 14h error even with flag on.
+        short_events = [
+            (day_start, day_start + timedelta(hours=1), hos.ON_DUTY),
+            (day_start + timedelta(hours=1), day_start + timedelta(hours=5), hos.DRIVING),
+            (day_start + timedelta(hours=5), day_start + timedelta(hours=7), "sleeper"),
+            (day_start + timedelta(hours=7), day_start + timedelta(hours=10), hos.DRIVING),
+            (day_start + timedelta(hours=10), day_start + timedelta(hours=17), "sleeper"),
+            (day_start + timedelta(hours=17), day_start + timedelta(hours=20), hos.DRIVING),
+        ]
+        short_day = hos.DayRecord(driver_id="D-9", driver_name="Alex", log_date=date(2026, 12, 4),
+                                  events=short_events, certified=True)
+        short_findings = hos.audit([short_day], AS_OF, split_sleeper=True)
+        self.assertTrue(any(f.rule == hos.RULE_14H and f.severity == "error" for f in short_findings))
+
+        # CLI accepts --split-sleeper.
+        args = hos.build_parser().parse_args(["logs.csv", "--split-sleeper"])
+        self.assertTrue(args.split_sleeper)
 
 
 if __name__ == "__main__":
