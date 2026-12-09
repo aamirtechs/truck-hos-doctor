@@ -51,11 +51,13 @@ def event_row(driver="D001", name="Alice Torres", log_date="2026-12-04",
                      cycle7, cycle8, "", certified, limit, restart]) + "\n"
 
 
-def audit(content, as_of=AS_OF, cycle=70, break_minutes=30.0):
+def audit(content, as_of=AS_OF, cycle=70, break_minutes=30.0,
+            short_haul_hours=12.0):
     """Parse CSV content and audit it, returning (days, findings, rows)."""
     days, findings, rows = hos.parse_csv(write_csv(content))
     findings = list(findings)
-    findings.extend(hos.audit(days, as_of, cycle, break_minutes))
+    findings.extend(hos.audit(days, as_of, cycle, break_minutes,
+                               short_haul_hours))
     return days, findings, rows
 
 
@@ -203,8 +205,11 @@ class TestBreakRule(unittest.TestCase):
         content += event_row(start="14:15", end="16:00")
         _, findings, _ = audit(content)
         self.assertEqual(errors(findings), [])
-        self.assertEqual(len(warnings(findings)), 1)
-        self.assertEqual(warnings(findings)[0].rule, hos.RULE_BREAK)
+        # This day also fits the short-haul pattern (9.5 driving hours,
+        # 9.5 on-duty hours, last driving ends at 16:00, before the
+        # 12-hour cutoff from the 06:00 duty start).
+        self.assertEqual(rules(warnings(findings)),
+                         [hos.RULE_SHORT_HAUL, hos.RULE_BREAK])
 
     def test_custom_break_minutes_flag(self):
         _, findings, _ = audit(HEADER + day_row(driving="9.0",
@@ -212,6 +217,79 @@ class TestBreakRule(unittest.TestCase):
                                                  break_min="20"),
                                break_minutes=15.0)
         self.assertEqual(errors(findings), [])
+
+
+class TestShortHaulRule(unittest.TestCase):
+    def test_qualifying_day_warns(self):
+        content = HEADER
+        content += event_row(start="06:00", end="10:00")
+        content += event_row(start="10:00", end="10:30",
+                             status="on_duty_not_driving")
+        content += event_row(start="10:30", end="14:00")
+        _, findings, _ = audit(content)
+        self.assertEqual(errors(findings), [])
+        self.assertEqual(len(warnings(findings)), 1)
+        self.assertEqual(warnings(findings)[0].rule, hos.RULE_SHORT_HAUL)
+        self.assertIn("short-haul", warnings(findings)[0].message)
+
+    def test_driving_after_cutoff_does_not_warn(self):
+        content = HEADER
+        content += event_row(start="06:00", end="06:30",
+                             status="on_duty_not_driving")
+        content += event_row(start="06:30", end="11:00")
+        content += event_row(start="11:00", end="17:30", status="sleeper")
+        content += event_row(start="17:30", end="19:00")
+        _, findings, _ = audit(content)
+        self.assertEqual(errors(findings), [])
+        self.assertEqual(warnings(findings), [])
+
+    def test_custom_short_haul_hours_flag(self):
+        content = HEADER
+        content += event_row(start="06:00", end="10:00")
+        content += event_row(start="10:00", end="10:30",
+                             status="on_duty_not_driving")
+        content += event_row(start="10:30", end="14:00")
+        _, default_findings, _ = audit(content)
+        self.assertEqual(len([item for item in warnings(default_findings)
+                              if item.rule == hos.RULE_SHORT_HAUL]), 1)
+        _, flagged_findings, _ = audit(content, short_haul_hours=7.0)
+        self.assertEqual([item for item in warnings(flagged_findings)
+                          if item.rule == hos.RULE_SHORT_HAUL], [])
+
+    def test_warning_never_changes_an_error(self):
+        content = HEADER
+        content += event_row(start="06:00", end="10:00", certified="no")
+        content += event_row(start="10:00", end="10:30",
+                             status="on_duty_not_driving", certified="no")
+        content += event_row(start="10:30", end="14:00", certified="no")
+        _, findings, _ = audit(content)
+        self.assertEqual(rules(errors(findings)), [hos.RULE_CERT])
+        self.assertEqual(len([item for item in warnings(findings)
+                              if item.rule == hos.RULE_SHORT_HAUL]), 1)
+
+    def test_day_totals_without_events_do_not_warn(self):
+        _, findings, _ = audit(HEADER + day_row(driving="8.0",
+                                                 on_duty="10.0",
+                                                 break_min="30"))
+        self.assertEqual([item for item in warnings(findings)
+                          if item.rule == hos.RULE_SHORT_HAUL], [])
+
+    def test_cli_flag(self):
+        content = HEADER
+        content += event_row(start="06:00", end="10:00")
+        content += event_row(start="10:00", end="10:30",
+                             status="on_duty_not_driving")
+        content += event_row(start="10:30", end="14:00")
+        path = write_csv(content)
+        output = io.StringIO()
+        with redirect_stdout(output):
+            self.assertEqual(hos.main([path, "--as-of", "2026-12-04",
+                                       "--json"]), 0)
+        report = json.loads(output.getvalue())
+        flagged = [item for item in report["findings"]
+                   if item["rule"] == hos.RULE_SHORT_HAUL]
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0]["severity"], "warning")
 
 
 class TestCycleRule(unittest.TestCase):
@@ -458,8 +536,8 @@ class TestSummaryAndOutput(unittest.TestCase):
         report = json.loads(hos.render_json(days, findings, summary))
         self.assertEqual(report["rows"], 25)
         self.assertEqual(report["errors"], 12)
-        self.assertEqual(report["warnings"], 0)
-        self.assertEqual(len(report["findings"]), 12)
+        self.assertEqual(report["warnings"], 2)
+        self.assertEqual(len(report["findings"]), 14)
         self.assertEqual(report["findings"][0]["rule"], hos.RULE_RECORD)
         self.assertEqual(report["per_driver"][0]["driver_id"], "D002")
 
@@ -527,7 +605,7 @@ class TestExamples(unittest.TestCase):
         self.assertEqual(summary["drivers"], 3)
         self.assertEqual(summary["days"], 17)
         self.assertEqual(summary["errors"], 12)
-        self.assertEqual(summary["warnings"], 0)
+        self.assertEqual(summary["warnings"], 2)
         self.assertEqual(summary["violations_by_rule"], {
             "395.3(a)(2)": 1,
             "395.3(a)(3)(i)": 2,
@@ -556,7 +634,7 @@ class TestExamples(unittest.TestCase):
         summary = hos.summarize(days, findings, rows)
         self.assertEqual((summary["rows"], summary["drivers"],
                           summary["days"], summary["errors"],
-                          summary["warnings"]), (8, 2, 6, 0, 8))
+                          summary["warnings"]), (8, 2, 6, 0, 9))
 
     def test_over_limit_minutes_by_rule_table(self):
         path = os.path.join(EXAMPLES, "sample.csv")

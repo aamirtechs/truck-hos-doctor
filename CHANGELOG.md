@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+* Short-haul exception days: a day with driving under 11 hours, on-duty
+  under 14 hours, and no driving after the --short-haul-hours cutoff from
+  coming on duty (default 12 hours) gets an informational warning (395.1(e)).
+  It never changes an error, and days without event times are not flagged.
+  New --short-haul-hours flag.
+
 ## 1.0.0 - 2026-12-05
 
 Initial release.
