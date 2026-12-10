@@ -36,6 +36,11 @@ VERSION = "1.0.0"
 VALID_STATUSES = ("off_duty", "sleeper", "driving", "on_duty_not_driving")
 DRIVING = "driving"
 ON_DUTY = "on_duty_not_driving"
+SLEEPER = "sleeper"
+
+SPLIT_SLEEPER_SHORT_MIN = 120.0
+SPLIT_SLEEPER_LONG_MIN = 420.0
+SPLIT_SLEEPER_TOTAL_MIN = 600.0
 
 DRIVE_LIMIT_HOURS = 11.0
 WINDOW_HOURS = 14.0
@@ -369,11 +374,26 @@ def _overlap_minutes(intervals, start, end):
     return total
 
 
-def analyze_events(events, break_threshold):
+def _split_sleeper_reset(events):
+    """Return the end time of the first qualifying 395.3(g) sleeper pair."""
+    sleeper = _merge_intervals(
+        [(s, e) for s, e, status in events if status == SLEEPER]
+    )
+    periods = [(s, e, _minutes_between(s, e)) for s, e in sleeper
+               if _minutes_between(s, e) >= SPLIT_SLEEPER_SHORT_MIN]
+    for i in range(len(periods) - 1):
+        _, _, d1 = periods[i]
+        _, e2, d2 = periods[i + 1]
+        if max(d1, d2) >= SPLIT_SLEEPER_LONG_MIN and d1 + d2 >= SPLIT_SLEEPER_TOTAL_MIN:
+            return e2
+    return None
+
+
+def analyze_events(events, break_threshold, split_sleeper=False):
     """Derive hours and break/window overruns from one day of events.
 
     Returns a dict with driving_hours, on_duty_hours, longest_break,
-    window_over_minutes, break_over_minutes, and late_break.
+    window_over_minutes, break_over_minutes, late_break, and window_span.
     """
     driving = [(s, e) for s, e, status in events if status == DRIVING]
     on_duty = [(s, e) for s, e, status in events
@@ -384,11 +404,36 @@ def analyze_events(events, break_threshold):
     on_duty_hours = sum(_minutes_between(s, e) for s, e in merged_on_duty) / 60.0
     duty_starts = [s for s, e, status in events
                    if status in (DRIVING, ON_DUTY)]
+    duty_ends = [e for s, e, status in events
+                 if status in (DRIVING, ON_DUTY)]
     window_over = 0.0
+    window_span = None
     if duty_starts and merged_driving:
-        window_end = min(duty_starts) + timedelta(hours=WINDOW_HOURS)
         far_future = max(e for s, e in merged_driving) + timedelta(days=1)
-        window_over = _overlap_minutes(merged_driving, window_end, far_future)
+        reset_at = _split_sleeper_reset(events) if split_sleeper else None
+        if reset_at is not None:
+            first_end = min(duty_starts) + timedelta(hours=WINDOW_HOURS)
+            window_over = _overlap_minutes(merged_driving, first_end, reset_at)
+            post_starts = [s for s in duty_starts if s >= reset_at]
+            post_ends = [e for e in duty_ends if e > reset_at]
+            if post_starts:
+                second_start = min(post_starts)
+                second_end = second_start + timedelta(hours=WINDOW_HOURS)
+                window_over += _overlap_minutes(
+                    merged_driving, second_end, far_future)
+                if post_ends:
+                    window_span = _minutes_between(
+                        second_start, max(post_ends)) / 60.0
+        else:
+            window_end = min(duty_starts) + timedelta(hours=WINDOW_HOURS)
+            window_over = _overlap_minutes(
+                merged_driving, window_end, far_future)
+            if duty_ends:
+                window_span = _minutes_between(
+                    min(duty_starts), max(duty_ends)) / 60.0
+    elif duty_starts and duty_ends:
+        window_span = _minutes_between(
+            min(duty_starts), max(duty_ends)) / 60.0
     ordered = sorted(events)
     cum_driving = 0.0
     run = 0.0
@@ -432,6 +477,7 @@ def analyze_events(events, break_threshold):
         "window_over_minutes": window_over,
         "break_over_minutes": break_over,
         "late_break": late_break,
+        "window_span": window_span,
     }
 
 
@@ -452,7 +498,8 @@ def _over_minutes(hours_over):
     return int(round(hours_over * 60.0))
 
 
-def audit(days, as_of, cycle_default=70, break_threshold=30.0):
+def audit(days, as_of, cycle_default=70, break_threshold=30.0,
+          split_sleeper=False):
     """Audit day records against Part 395, returning findings."""
     findings = []
     as_of_date = as_of.date() if isinstance(as_of, datetime) else as_of
@@ -461,7 +508,8 @@ def audit(days, as_of, cycle_default=70, break_threshold=30.0):
         name = day.driver_name
         log_date = day.log_date
         if day.events:
-            analysis = analyze_events(day.events, break_threshold)
+            analysis = analyze_events(day.events, break_threshold,
+                                      split_sleeper=split_sleeper)
             driving = analysis["driving_hours"]
             on_duty = analysis["on_duty_hours"]
             event_mode = True
@@ -503,18 +551,12 @@ def audit(days, as_of, cycle_default=70, break_threshold=30.0):
                 "window (%s)" % (over, RULE_14H),
                 over_minutes=over))
         elif event_mode and analysis:
-            duty_starts = [s for s, e, status in day.events
-                           if status in (DRIVING, ON_DUTY)]
-            duty_ends = [e for s, e, status in day.events
-                         if status in (DRIVING, ON_DUTY)]
-            if duty_starts and duty_ends:
-                span = _minutes_between(min(duty_starts),
-                                        max(duty_ends)) / 60.0
-                if NEAR_WINDOW_HOURS < span <= WINDOW_HOURS:
-                    findings.append(Finding(
-                        "warning", RULE_14H, driver_id, name, log_date,
-                        "on-duty window ran %.2f hours, within 1 hour of "
-                        "the 14-hour limit (%s)" % (span, RULE_14H)))
+            span = analysis.get("window_span")
+            if span is not None and NEAR_WINDOW_HOURS < span <= WINDOW_HOURS:
+                findings.append(Finding(
+                    "warning", RULE_14H, driver_id, name, log_date,
+                    "on-duty window ran %.2f hours, within 1 hour of "
+                    "the 14-hour limit (%s)" % (span, RULE_14H)))
         elif (not event_mode and on_duty is not None
                 and on_duty > WINDOW_HOURS and driving
                 and driving > 0):
@@ -754,6 +796,9 @@ def build_parser():
     parser.add_argument("--break-minutes", type=float, default=30.0,
                         help="break length in minutes required after 8 "
                              "cumulative driving hours (default: 30)")
+    parser.add_argument("--split-sleeper", action="store_true",
+                        help="treat a qualifying 2h/7h sleeper pair (>=10h "
+                             "total) as resetting the 14-hour window")
     return parser
 
 
@@ -779,7 +824,8 @@ def main(argv=None):
     except (OSError, ValueError) as exc:
         print("error: %s" % exc, file=sys.stderr)
         return 2
-    findings.extend(audit(days, as_of, args.cycle, args.break_minutes))
+    findings.extend(audit(days, as_of, args.cycle, args.break_minutes,
+                          split_sleeper=args.split_sleeper))
     summary = summarize(days, findings, rows)
     if args.json:
         report = render_json(days, findings, summary)

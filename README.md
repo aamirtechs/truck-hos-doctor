@@ -121,6 +121,9 @@ Flags:
   matching cycle-hours column (7-day for 60, 8-day for 70).
 * `--break-minutes N`: break length in minutes required after 8 cumulative
   driving hours (default: 30).
+* `--split-sleeper`: treat a qualifying 395.3(g) sleeper berth pair (at least
+  2 hours and at least 7 hours, totalling at least 10 hours) as resetting the
+  14-hour on-duty window after the second period.
 
 ## Example output
 
